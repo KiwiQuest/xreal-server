@@ -44,6 +44,59 @@ def judge(f) -> str:
     return ""
 
 
+EYE_NAME = "UVC Camera"
+
+
+def names() -> list:
+    """Jména kamer ve stejném pořadí, jako je čísluje DirectShow v OpenCV ([] = nejde zjistit)."""
+    try:
+        import comtypes
+        comtypes.CoInitialize()
+        from pygrabber.dshow_graph import FilterGraph
+        return list(FilterGraph().get_input_devices())
+    except Exception:
+        return []
+
+
+def candidates(devs: list, want=None, glasses: bool = False, lid_closed: bool = False, skip=()) -> list:
+    """Které kamery zkusit a v jakém pořadí. Eye má přednost. Se zavřeným víkem se kamera notebooku
+    nezkouší vůbec (je zakrytá a její šum by vypadal jako obraz)."""
+    if not devs:
+        order = list(range(MAX_INDEX))
+    else:
+        eye = [i for i, n in enumerate(devs) if n.startswith(EYE_NAME)]
+        rest = [i for i in range(len(devs)) if i not in eye and "IR" not in devs[i].split()]
+        order = eye + ([] if lid_closed else rest)
+    if want in order:
+        order.remove(want)
+        order.insert(0, want)
+    return [i for i in order if i not in skip]
+
+
+def eye_present(devs: list) -> bool:
+    return any(n.startswith(EYE_NAME) for n in devs)
+
+
+def enable_eye(log=print) -> str:
+    """Zapne kameru Eye (xreal-eye-rgb, stejně jako dlaždice v Domově). Prázdné = v pořádku, jinak důvod.
+    Brýle se přitom na pár sekund samy odpojí a připojí."""
+    import os
+    import subprocess
+    import sys
+    from ..config import REPO_DIR
+    d = os.path.join(REPO_DIR, "xreal-eye-rgb")
+    exe = sys.executable.replace("pythonw.exe", "python.exe")
+    try:
+        r = subprocess.run([exe, "eye_rgb_enable.py", "--no-probe"], cwd=d, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=90, creationflags=0x08000000,
+                           env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"{type(e).__name__}: {e}"
+    out = (r.stdout + r.stderr).strip()
+    log("[FACES] zapnutí Eye: " + out[-600:])
+    return "" if r.returncode == 0 else (out.splitlines() or ["neznámá chyba"])[-1]
+
+
 class Camera:
     """Čte snímky ve vlastním vlákně, `latest()` vrací vždy ten poslední (žádné zpoždění fronty)."""
 
@@ -58,18 +111,14 @@ class Camera:
         self._th = None
         self.error = ""
 
-    def open(self, skip=()) -> bool:
-        order = [self.want] if isinstance(self.want, int) else []
-        order += [i for i in range(MAX_INDEX) if i not in order]
+    def open(self, order) -> bool:
         why = []
         for i in order:
-            if i in skip:
-                continue
             cap, f = _grab(i, self.w, self.h)
             if cap is None:
                 continue
             reason = judge(f)
-            if reason and i != self.want:
+            if reason:
                 why.append(f"{i}: {reason}")
                 cap.release()
                 continue

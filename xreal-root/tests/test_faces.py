@@ -110,6 +110,43 @@ class TrackerTest(unittest.TestCase):
         self.assertEqual(t2.level, "maybe")
 
 
+class OverlayPhaseTest(unittest.TestCase):
+    def test_help_goes_away_even_when_head_keeps_moving(self):
+        from koren.overlay import panel_phase
+        self.assertEqual(panel_phase(100, 0, None, 8), "full")     # brýle ještě nikdo nenasadil
+        self.assertEqual(panel_phase(15, 5, 10, 8), "full")
+        self.assertEqual(panel_phase(20, 5, 10, 8), "line")
+        self.assertEqual(panel_phase(40, 5, 10, 8), "off")
+        self.assertEqual(panel_phase(41, 40.5, 10, 8), "full")     # nová změna stavu
+
+
+@unittest.skipUnless(_cv2() and _crypto(), "chybí opencv nebo cryptography")
+class CameraChoiceTest(unittest.TestCase):
+    DEVS = ["Integrated Camera", "UVC Camera 1", "Integrated IR Camera", "UVC Camera 1"]
+
+    def test_eye_first_and_no_laptop_camera_with_closed_lid(self):
+        from koren.faces.camera import candidates
+        self.assertEqual(candidates(self.DEVS, None, True, False), [1, 3, 0])
+        self.assertEqual(candidates(self.DEVS, None, True, True), [1, 3])
+        self.assertEqual(candidates(["Integrated Camera"], 0, True, True), [])
+        self.assertEqual(candidates(["Integrated Camera"], None, False, False), [0])
+
+    def test_missing_eye_is_enabled_only_once(self):
+        from unittest import mock
+        from koren.faces import camera
+        from koren.faces.pipeline import FacesService
+        with tempfile.TemporaryDirectory() as d:
+            svc = FacesService({}, log=lambda *_: None, data_dir=d, plain_key=True)
+            svc.env = lambda: (True, True)
+            with mock.patch.object(camera, "names", return_value=["Integrated Camera"]), \
+                    mock.patch.object(camera, "enable_eye", return_value="") as en, \
+                    mock.patch("koren.faces.pipeline.time.sleep"):
+                svc._open_cam()
+                svc._open_cam()
+            self.assertEqual(en.call_count, 1)
+            self.assertEqual(svc.state, "error")
+
+
 class YoloAttachTest(unittest.TestCase):
     def test_face_goes_to_its_body(self):
         from koren.faces.yolo import attach

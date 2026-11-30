@@ -49,6 +49,11 @@ class Faces(Module):
             self.err = f"databázi tváří nejde otevřít: {e}"
             ctx.log(f"[FACES] {self.err}")
             return
+        if not ctx.dry:
+            def env():
+                f = ctx.app().machine.facts
+                return bool(f.glasses), f.lid == "closed"
+            self.svc.env = env
         self.svc.start()
 
     def stop(self):

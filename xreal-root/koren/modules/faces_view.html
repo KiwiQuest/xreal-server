@@ -43,8 +43,9 @@
   .prog { position:absolute; left:0; right:0; bottom:-8px; height:6px; background:#062a17; }
   .prog div { height:100%; background:#00ff80; }
 
-  #msg { position:absolute; left:50%; top:45%; transform:translate(-50%,-50%); font-size:20px; color:#ffd200; text-align:center;
-    background:rgba(0,12,6,0.8); padding:14px 20px; border:1px solid #806a10; border-radius:6px; display:none; max-width:90%; }
+  /* hláška jen jako průhledný řádek dole: nic nezakrývá a nechytá kliky */
+  #msg { position:absolute; left:0; right:0; bottom:8px; font-size:15px; color:#ffd200; text-align:center;
+    text-shadow:0 0 4px #000; pointer-events:none; display:none; }
 
   /* boční panel: lidé / fronta */
   #side { position:absolute; left:0; top:50px; bottom:0; width:min(360px, 45%); background:rgba(0,12,6,0.88);
@@ -216,7 +217,7 @@ function renderBar() {
   document.body.classList.toggle('ar', ar);
   const m = $('msg');
   if (T.state === 'error') { m.style.display = 'block'; m.innerHTML = esc('Kamera: ' + (T.error || 'chyba'))
-      + '<br><small>Zapni kameru Eye (Domov → Kamera Eye) nebo zkus KAMERA ⟳</small>'; }
+      + '<br><small>Zkouším to znovu sám, nebo klikni na KAMERA ⟳</small>'; }
   else if (T.state === 'opening') { m.style.display = 'block'; m.textContent = 'Zapínám kameru…'; }
   else if (on && !T.tracks.length && T.pending) { m.style.display = 'block'; m.textContent = 'Čekám na tvář v záběru…'; }
   else m.style.display = 'none';

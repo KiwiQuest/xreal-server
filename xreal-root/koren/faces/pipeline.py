@@ -49,6 +49,8 @@ class FacesService:
         self.tracker = Tracker()
         self.events: "queue.Queue[tuple]" = queue.Queue()   # pro hlavní vlákno: ("ask", job) ("toast", text)
         self.card: Optional[str] = None                     # otevřená osobní karta (pid)
+        self.env = lambda: (False, False)                   # (brýle připojené, víko zavřené), dodá modul
+        self._t_enable = None                               # kdy se naposled zapínala kamera Eye
         self.cam_index = cfg.get("camera")                  # None = automaticky
         self.state = "off"                                  # off / opening / on / error
         self.error = ""
@@ -133,10 +135,34 @@ class FacesService:
     def _open_cam(self):
         from .camera import Camera
         self.state, self.error = "opening", ""
+        from . import camera as C
+        glasses, closed = self.env()
+        devs = C.names()
+        # Eye není ve Windows vidět: zapnout ji, ale nejvýš jednou za běh (brýle se tím odpojí
+        # a připojí, opakování dokola by rozbilo režim v tašce)
+        if glasses and devs and not C.eye_present(devs) and self._t_enable is None:
+            self._t_enable = time.monotonic()
+            self.events.put(("toast", "Zapínám kameru brýlí, obraz může na chvíli zhasnout"))
+            err = C.enable_eye(self.log)
+            if err:
+                self.log(f"[FACES] Eye nejde zapnout: {err}")
+            for _ in range(20):
+                devs = C.names()
+                if self._stop.is_set() or C.eye_present(devs):
+                    break
+                time.sleep(0.5)
+        order = C.candidates(devs, self.cam_index, glasses, closed, self._skip)
+        if not order and self._skip:
+            self._skip.clear()
+            order = C.candidates(devs, self.cam_index, glasses, closed)
+        if not order:
+            self.state, self.error = "error", ("kamera brýlí (Eye) není dostupná" if glasses else "žádná kamera")
+            self.log(f"[FACES] {self.error}, zařízení: {devs}")
+            return
         if self.engine is None:
             self.engine = FaceEngine(float(self.cfg.get("det_score", 0.8)))
         cam = Camera(self.cam_index, int(self.cfg.get("cam_w", 1280)), int(self.cfg.get("cam_h", 720)), log=self.log)
-        if cam.open(skip=self._skip):
+        if cam.open(order):
             self.cam, self.state = cam, "on"
             self.cam_index = cam.index
         else:
@@ -205,6 +231,7 @@ class FacesService:
                 if self.cam_index is not None:
                     self._skip.add(self.cam_index)
                 self.cam_index = None
+                self._t_enable = None
                 self._close_cam()
                 self.state = "off"
                 if len(self._skip) > 5:

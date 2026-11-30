@@ -27,6 +27,14 @@ C_RING = "#7fd8be"
 FONT = "Segoe UI"
 
 
+def panel_phase(now: float, t_change: float, t_seen, hint_s: float) -> str:
+    """Nápověda po změně stavu: "full" -> "line" (jeden řádek) -> "off". Čas běží od PRVNÍHO pohybu
+    po změně; další pohyby hlavou ho neprodlužují (hlava s brýlemi se hýbe pořád)."""
+    if t_seen is None or t_seen < t_change or now - t_seen < hint_s:
+        return "full"
+    return "line" if now - t_seen < hint_s * 3 else "off"
+
+
 class Layer:
     def __init__(self, root, lid: str, z: int, alpha: float):
         import tkinter as tk
@@ -93,6 +101,7 @@ class Overlay:
         self.monitor = None
         self.t_change = 0.0
         self._last_key = None
+        self._t_seen = None
         self._toast = ("", 0.0)
         self.help = self.layer("koren", 1000)
 
@@ -129,16 +138,20 @@ class Overlay:
         """g = advisor.Guidance. Volá se ~30x za sekundu, kreslí jen při změně.
         interacted_at = kdy uživatel naposledy hnul hlavou / stiskl tlačítko (monotonic)."""
         now = time.monotonic()
-        key = (g.title, g.text, tuple(g.options), g.tone, bool(menu), bool(prompt), struggle)
+        # bez g.text: odpočet mění text každou vteřinu a nápověda by se pořád znovu rozbalovala
+        key = (g.title, tuple(g.options), g.tone, bool(menu), bool(prompt), struggle)
         if key != self._last_key:
             self._last_key, self.t_change = key, now
         # panel se stáhne až chvíli poté, co uživatel po změně stavu něco udělal (nasadil brýle,
         # pohnul hlavou); dokud brýle leží v tašce nebo na stole, zůstane celý, ať ho nepropásne
-        seen = interacted_at > self.t_change + 0.5
-        expanded = (menu is not None or prompt is not None or struggle >= 1 or g.tone == "warn"
-                    or not seen or now - interacted_at < self.cfg.hint_seconds)
+        if (self._t_seen is None or self._t_seen < self.t_change) and interacted_at > self.t_change + 0.5:
+            self._t_seen = now
+        phase = panel_phase(now, self.t_change, self._t_seen, self.cfg.hint_seconds)
+        if g.progress is not None and (g.tone == "warn" or phase == "off"):
+            phase = "full" if g.tone == "warn" else "line"     # odpočet do hibernace nikdy nezmizí
+        expanded = menu is not None or prompt is not None or phase == "full"
         toast = self._toast[0] if now < self._toast[1] else ""
-        visible = g.show or menu is not None or prompt is not None or bool(toast) or hold > 0
+        visible = (g.show and phase != "off") or menu is not None or prompt is not None or bool(toast) or hold > 0
         L = self.help
         L.show(visible)
         if not visible:
@@ -149,12 +162,12 @@ class Overlay:
             msig = (menu.title, menu.index, round(menu.progress, 2),
                     tuple((i.label, i.enabled) for i in menu.items))
         psig = None if prompt is None else (prompt.question, prompt.repeats)
-        sig = (L.rect, key, expanded, prog, msig, psig, toast, round(hold / max(0.1, hold_total), 2),
+        sig = (L.rect, key, g.text, phase, expanded, prog, msig, psig, toast, round(hold / max(0.1, hold_total), 2),
                tuple(g.warnings), tuple(extra_lines))
-        L.draw(sig, lambda cv: self._paint(cv, L.W, L.H, g, expanded, menu, prompt, toast,
+        L.draw(sig, lambda cv: self._paint(cv, L.W, L.H, g, phase, menu, prompt, toast,
                                            hold / max(0.1, hold_total), extra_lines))
 
-    def _paint(self, cv, W, H, g, expanded, menu, prompt, toast, hold, extra):
+    def _paint(self, cv, W, H, g, phase, menu, prompt, toast, hold, extra):
         s = self.cfg.overlay_scale * max(0.6, min(1.6, H / 1080.0))
         # záporná velikost = pixely: stejná velikost při jakémkoli DPI a měřítku Windows
         f = lambda n, b=False: (FONT, -max(8, int(n * s * 1.33)), "bold" if b else "normal")
@@ -176,7 +189,9 @@ class Overlay:
             fl.text("krátký stisk tlačítka brýlí = ANO", C_DIM, f(15), center=True)
             fl.panel()
 
-        if expanded and menu is None:
+        if not g.show or prompt is not None:
+            pass                                       # jen otázka nebo hláška, bez nápovědy pod ní
+        elif phase == "full" and menu is None:
             pw = int(min(W - 80, 1100 * s))
             fl = _Flow(cv, cx - pw // 2, 0, pw, pad)
             fl.text(g.title, title_c, f(22, True))
@@ -189,8 +204,8 @@ class Overlay:
                 fl.gap(6 * s)
                 for how, what in g.options:
                     fl.pair(how, what, C_DIM, C_TEXT, f(16))
-            fl.panel(bottom=H - int(50 * s))
-        elif menu is None:
+            fl.panel(bottom=H - int(50 * s), clear=True)
+        elif menu is None and phase == "line":
             # stažený tvar: jeden řádek dole, ať nepřekáží
             txt = g.title if not g.options else f"{g.title}   ·   {g.options[0][0]} → {g.options[0][1]}"
             cv.create_text(cx, H - 34 * s, text=txt, fill=C_DIM, font=f(14))
@@ -286,10 +301,11 @@ class _Flow:
                                      tags=self.tag)
         self.cv.tag_lower(r)
 
-    def panel(self, bottom=None, center_y=None):
+    def panel(self, bottom=None, center_y=None, clear=False):
+        """clear = bez výplně: pod textem je vidět obraz (nápověda nesmí nic zakrývat)."""
         h = self.y - self.top + self.pad
-        r = self.cv.create_rectangle(self.x, self.top, self.x + self.w, self.top + h, fill=C_PANEL,
-                                     outline=C_BORDER, width=2, tags=self.tag)
+        r = self.cv.create_rectangle(self.x, self.top, self.x + self.w, self.top + h, fill="" if clear else C_PANEL,
+                                     outline="" if clear else C_BORDER, width=2, tags=self.tag)
         self.cv.tag_lower(r)
         dy = 0
         if bottom is not None:
